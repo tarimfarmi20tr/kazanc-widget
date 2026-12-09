@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canlı Kazanç</title>
+<style>
+  :root { --ink:#fff; --muted:#c9c4d8; --panel:rgba(24,14,46,.82); --line:rgba(255,255,255,.16); --gold:#ffcf3f; --pink:#ff4f8b; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { background:transparent; }
+  body { font-family:"Trebuchet MS","Segoe UI",Roboto,sans-serif; color:var(--ink); padding:12px; width:100%; max-width:420px; }
+  .box { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:14px 16px 10px; }
+  .head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+  .title { font-size:15px; font-weight:700; color:var(--muted); }
+  .status { font-size:12px; color:var(--muted); }
+  .status::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:#777; margin-right:6px; }
+  .status.on::before { background:#38e07b; }
+  .status.off::before { background:var(--pink); }
+  .total { display:flex; align-items:center; gap:10px; margin:6px 0 10px; }
+  .total svg { width:38px; height:38px; flex:none; }
+  .num { font-size:52px; font-weight:800; line-height:1; color:var(--gold); font-variant-numeric:tabular-nums; }
+  .num.bump { animation:bump .45s ease-out; }
+  @keyframes bump { 0%{transform:scale(1)} 40%{transform:scale(1.14)} 100%{transform:scale(1)} }
+  .unit { font-size:14px; color:var(--muted); align-self:flex-end; padding-bottom:6px; }
+  .feed { list-style:none; border-top:1px solid var(--line); }
+  .feed li { display:flex; justify-content:space-between; gap:10px; padding:7px 0; font-size:15px; border-bottom:1px solid var(--line); }
+  .feed li:last-child { border-bottom:0; }
+  .feed .who { font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .feed .what { color:var(--muted); white-space:nowrap; }
+  .feed .what b { color:var(--gold); }
+  .feed li.fresh { animation:slide .5s ease-out; }
+  @keyframes slide { from{opacity:0; transform:translateY(-10px)} to{opacity:1; transform:none} }
+  .empty { padding:12px 0 6px; font-size:14px; color:var(--muted); }
+  @media (prefers-reduced-motion:reduce) { .num.bump, .feed li.fresh { animation:none; } }
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="head">
+      <div class="title">Bugünkü kazanç</div>
+      <div class="status" id="status">bağlanıyor</div>
+    </div>
+    <div class="total">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <path d="M20 3 33 15 20 37 7 15Z" fill="#6fd8ff"/>
+        <path d="M20 3 33 15H7Z" fill="#b8ecff"/>
+        <path d="M20 37 14 15h12Z" fill="#3bb4ec"/>
+      </svg>
+      <div class="num" id="total">0</div>
+      <div class="unit">elmas</div>
+    </div>
+    <ul class="feed" id="feed"></ul>
+    <div class="empty" id="empty">Henüz hediye gelmedi.</div>
+  </div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+  var SUPABASE_URL = "https://fhjvkdzlepjjfbiryped.supabase.co";
+  var SUPABASE_KEY = "sb_publishable_amNuze7KyBJU9RV4ySycWA_4MowzHo-";
+  var MAX_ROWS = 6;
+  var POLL_MS = 5000;
+
+  var totalEl = document.getElementById("total");
+  var feedEl = document.getElementById("feed");
+  var emptyEl = document.getElementById("empty");
+  var statusEl = document.getElementById("status");
+  var seen = {}, total = 0, rows = [];
+  var startOfDay = new Date(); startOfDay.setHours(0,0,0,0);
+
+  function setStatus(kind, text) { statusEl.className = "status " + kind; statusEl.textContent = text; }
+  function fmt(n) { return Number(n || 0).toLocaleString("tr-TR"); }
+
+  function render(freshId) {
+    totalEl.textContent = fmt(total);
+    feedEl.innerHTML = "";
+    rows.slice(0, MAX_ROWS).forEach(function (r) {
+      var li = document.createElement("li");
+      if (r.id === freshId) li.className = "fresh";
+      var who = document.createElement("span");
+      who.className = "who";
+      who.textContent = r.username || "Biri";
+      var what = document.createElement("span");
+      what.className = "what";
+      var name = document.createTextNode((r.gift_name || "Hediye") + " ");
+      var b = document.createElement("b");
+      b.textContent = "+" + fmt(r.diamonds);
+      what.appendChild(name); what.appendChild(b);
+      li.appendChild(who); li.appendChild(what);
+      feedEl.appendChild(li);
+    });
+    emptyEl.style.display = rows.length ? "none" : "block";
+  }
+
+  function add(row, announce) {
+    if (!row || seen[row.id]) return;
+    seen[row.id] = true;
+    total += Number(row.diamonds || 0);
+    rows.unshift(row);
+    rows.sort(function (a, b) { return new Date(b.created_at) - new Date(a.created_at); });
+    render(announce ? row.id : null);
+    if (announce) {
+      totalEl.classList.remove("bump");
+      void totalEl.offsetWidth;
+      totalEl.classList.add("bump");
+    }
+  }
+
+  var db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+  function load(announce) {
+    return db.from("gifts")
+      .select("id,username,gift_name,diamonds,created_at")
+      .gte("created_at", startOfDay.toISOString())
+      .order("created_at", { ascending: true })
+      .then(function (res) {
+        if (res.error) { setStatus("off", "bağlantı hatası"); return; }
+        res.data.forEach(function (r) { add(r, announce); });
+      });
+  }
+
+  load(false).then(function () {
+    db.channel("gifts-live")
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "gifts" },
+        function (p) { add(p.new, true); })
+      .subscribe(function (s) {
+        if (s === "SUBSCRIBED") setStatus("on", "canlı");
+        else if (s === "CHANNEL_ERROR" || s === "TIMED_OUT") setStatus("off", "yeniden deniyor");
+      });
+    setInterval(function () { load(true); }, POLL_MS);
+  });
+</script>
+</body>
+</html>
